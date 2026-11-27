@@ -1,0 +1,12 @@
+{
+  "name": "digital-bus-pass",
+  "version": "1.0.0",
+  "description": "Smart Digital Bus Pass & Automated Bus Door Scanner with Conductor Ticket Machine",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test tests/server.test.js"
+  },
+  "keywords": ["bus-pass", "transit", "scanner", "conductor", "pwa"],
+  "license": "MIT"
+}

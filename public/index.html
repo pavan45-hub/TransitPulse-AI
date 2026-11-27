@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TransitPulse AI — Digital Bus Pass &amp; Auto-Boarding Scanner</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Operational Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="3" y="4" width="18" height="14" rx="3" />
+            <path d="M3 10h18" />
+            <circle cx="7.5" cy="14.5" r="1" fill="currentColor" />
+            <circle cx="16.5" cy="14.5" r="1" fill="currentColor" />
+            <path d="M6 18v2M18 18v2" />
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">TransitPulse <span class="badge-live"><span class="dot-pulse"></span>LIVE SYNC</span></div>
+          <div class="brand-sub" id="busHeaderMeta">Route 42-A • Metro Express • BUS-4821</div>
+        </div>
+      </div>
+
+      <nav class="nav-tabs" role="tablist" aria-label="Primary Views">
+        <button class="nav-tab active" data-tab="split" role="tab" aria-selected="true">Split Command</button>
+        <button class="nav-tab" data-tab="camera" role="tab" aria-selected="false">Bus Door Camera</button>
+        <button class="nav-tab" data-tab="conductor" role="tab" aria-selected="false">
+          Conductor Machine
+          <span class="tab-badge hidden" id="pendingAlertsBadge">0</span>
+        </button>
+        <button class="nav-tab" data-tab="wallet" role="tab" aria-selected="false">Digital Pass Wallet</button>
+        <button class="nav-tab" data-tab="registry" role="tab" aria-selected="false">Registry &amp; Logs</button>
+      </nav>
+
+      <div class="topbar-actions">
+        <button class="btn-icon" id="btnSoundToggle" title="Toggle Scanner Audio Alerts" aria-pressed="true">
+          <span id="soundIcon">🔊</span> <span class="btn-label">Audio On</span>
+        </button>
+        <button class="btn-ghost btn-sm" id="btnResetDemo" title="Reset Demo Data">Reset Demo</button>
+      </div>
+    </header>
+
+    <!-- Global Live Notification Banner / Toast Stack -->
+    <div id="toastStack" class="toast-stack" aria-live="polite"></div>
+
+    <!-- KPI Telemetry Strip -->
+    <section class="telemetry-strip" aria-label="Live Boarding Telemetry">
+      <div class="kpi-card">
+        <div class="kpi-label">Passengers Scanned</div>
+        <div class="kpi-value" id="statTotalScans">0</div>
+      </div>
+      <div class="kpi-card kpi-valid">
+        <div class="kpi-label">Valid Passes Verified</div>
+        <div class="kpi-value" id="statValidScans">0</div>
+      </div>
+      <div class="kpi-card kpi-alert">
+        <div class="kpi-label">No-Pass / Expired Alerts</div>
+        <div class="kpi-value" id="statNoPassAlerts">0</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Tickets Issued (Shift)</div>
+        <div class="kpi-value" id="statTicketsIssued">0 <span class="kpi-sub" id="statRevenue">$0.00</span></div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Compliance Rate</div>
+        <div class="kpi-value" id="statCompliance">100%</div>
+      </div>
+    </section>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <!-- PANEL 1: BUS DOOR CAMERA (Shown in 'split' and 'camera') -->
+      <section class="panel camera-panel" id="panelCamera" data-views="split camera">
+        <div class="panel-header">
+          <div>
+            <h2>Bus Entrance Optical &amp; Pass Scanner</h2>
+            <p class="panel-subtitle">Automatically detects boarding passengers, verifies digital pass / face ID, and alerts conductor</p>
+          </div>
+          <div class="mode-switch" role="group" aria-label="Camera Input Mode">
+            <button class="mode-btn active" data-cam-mode="simulator">Bus Door Simulator</button>
+            <button class="mode-btn" data-cam-mode="webcam">Live Webcam + QR</button>
+          </div>
+        </div>
+
+        <div class="camera-viewport-wrap">
+          <!-- Simulator Canvas -->
+          <canvas id="busCameraCanvas" width="840" height="460" class="camera-canvas"></canvas>
+
+          <!-- Live Webcam Video + Overlay Canvas (hidden unless webcam mode) -->
+          <div id="webcamStage" class="webcam-stage hidden">
+            <video id="webcamVideo" autoplay playsinline muted></video>
+            <canvas id="webcamOverlay" width="840" height="460"></canvas>
+            <div class="webcam-placeholder" id="webcamPlaceholder">
+              <div class="webcam-placeholder-inner">
+                <div class="cam-icon-lg">📷</div>
+                <h3>Live Bus Door Webcam Mode</h3>
+                <p>Enable your camera to automatically detect faces &amp; QR bus passes in real time, or test visual matching using a photo.</p>
+                <div class="webcam-cta-row">
+                  <button class="btn-primary" id="btnStartWebcam">Start Device Camera</button>
+                  <label class="btn-secondary file-btn">
+                    Test With Passenger Photo
+                    <input type="file" id="inputTestPhoto" accept="image/*" hidden />
+                  </label>
+                </div>
+                <div id="webcamErrorMsg" class="error-text hidden"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Real-Time HUD Scan Outcome Pill Overlay -->
+          <div id="cameraHudBanner" class="camera-hud-banner hidden">
+            <div class="hud-status-badge" id="hudStatusBadge">SCANNING</div>
+            <div class="hud-text">
+              <div class="hud-headline" id="hudHeadline">Ready</div>
+              <div class="hud-detail" id="hudDetail">Monitoring entrance zone...</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Simulator Quick Controls -->
+        <div class="camera-controls" id="simControls">
+          <div class="control-group">
+            <span class="control-label">Simulate Boarding Passenger:</span>
+            <button class="btn-valid" id="btnSpawnValid">✓ Valid Pass Holder</button>
+            <button class="btn-danger" id="btnSpawnNoPass">✕ Person Without Pass</button>
+            <button class="btn-warning" id="btnSpawnExpired">! Expired / Suspended Pass</button>
+            <button class="btn-secondary" id="btnSpawnCrowd">👥 Boarding Queue (3)</button>
+          </div>
+          <div class="control-group">
+            <label class="toggle-pill">
+              <input type="checkbox" id="chkAutoStream" />
+              <span>Auto Boarding Stream</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Webcam Controls (shown only in webcam mode) -->
+        <div class="camera-controls hidden" id="webcamControls">
+          <div class="control-group">
+            <button class="btn-primary btn-sm" id="btnWebcamScanNow">Scan Frame Now</button>
+            <label class="toggle-pill">
+              <input type="checkbox" id="chkWebcamAutoScan" checked />
+              <span>Auto-Scan Every 2.5s</span>
+            </label>
+            <label class="btn-secondary btn-sm file-btn">
+              Upload Photo to Scan
+              <input type="file" id="inputTestPhotoBar" accept="image/*" hidden />
+            </label>
+          </div>
+          <div class="control-group">
+            <button class="btn-ghost btn-sm" id="btnStopWebcam">Stop Camera</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- PANEL 2: CONDUCTOR HANDHELD TICKET MACHINE (Shown in 'split' and 'conductor') -->
+      <section class="panel conductor-panel" id="panelConductor" data-views="split conductor">
+        <div class="panel-header">
+          <div>
+            <h2>Conductor Ticket Machine (ETM-09)</h2>
+            <p class="panel-subtitle">Synced in real time with bus door camera • Instant pass &amp; no-pass alerts</p>
+          </div>
+          <span class="etm-status-chip" id="etmConnectionChip">● SSE Synced</span>
+        </div>
+
+        <div class="etm-device-shell">
+          <!-- Hardware Bezel Top -->
+          <div class="etm-bezel-top">
+            <span>UNIT #ETM-09 • ROUTE 42-A</span>
+            <span id="etmClock">--:--:--</span>
+          </div>
+
+          <!-- Primary Live Notification Screen -->
+          <div class="etm-alert-screen idle" id="etmAlertScreen">
+            <div class="etm-alert-header">
+              <span class="etm-alert-pill" id="etmAlertPill">MONITORING DOOR</span>
+              <span class="etm-alert-conf" id="etmAlertConf">Auto-Scan Armed</span>
+            </div>
+            <div class="etm-alert-body">
+              <div class="etm-avatar-slot" id="etmAvatarSlot">
+                <svg viewBox="0 0 40 40" class="etm-default-icon"><circle cx="20" cy="14" r="7" fill="currentColor" opacity="0.5"/><path d="M8 34c0-6.6 5.4-11 12-11s12 4.4 12 11" fill="currentColor" opacity="0.5"/></svg>
+              </div>
+              <div class="etm-alert-info">
+                <h3 id="etmAlertName">Awaiting Next Boarding Passenger</h3>
+                <p id="etmAlertDetail">Bus entrance camera will automatically push pass verification alerts here.</p>
+                <div class="etm-meta-row" id="etmAlertMeta"></div>
+              </div>
+            </div>
+
+            <!-- Action Buttons appear when passenger has NO PASS / EXPIRED / SUSPENDED -->
+            <div class="etm-action-bar hidden" id="etmActionBar">
+              <button class="btn-primary btn-sm" id="btnIssueSingleTicket">Issue Single Ticket ($2.50)</button>
+              <button class="btn-secondary btn-sm" id="btnIssueDayPass">Issue Day Pass ($5.00)</button>
+              <button class="btn-danger btn-sm" id="btnFlagEvasion">Flag / Deny</button>
+              <button class="btn-ghost btn-sm" id="btnDismissAlert">Dismiss</button>
+            </div>
+          </div>
+
+          <!-- Conductor Manual / Handheld QR & NFC Scanner Input -->
+          <form class="etm-manual-scan" id="formConductorManualScan">
+            <input
+              type="text"
+              id="inputManualPassId"
+              placeholder="Scan / Enter Pass ID (e.g. BP-2026-1042 or BP-2026-4410)"
+              autocomplete="off"
+            />
+            <button type="submit" class="btn-primary btn-sm">Verify Pass</button>
+            <button type="button" class="btn-secondary btn-sm" id="btnQuickWalkInTicket">+ Walk-in Ticket</button>
+          </form>
+
+          <!-- Latest Issued Ticket Receipt Preview -->
+          <div class="etm-receipt hidden" id="etmLatestReceipt">
+            <div class="receipt-header">
+              <span>TRANSITPULSE DIGITAL RECEIPT</span>
+              <button type="button" class="btn-close-xs" id="btnCloseReceipt" aria-label="Close receipt">×</button>
+            </div>
+            <div class="receipt-body" id="etmReceiptBody"></div>
+          </div>
+
+          <!-- Live Boarding Feed inside ETM -->
+          <div class="etm-feed-header">
+            <span>Recent Door Scans &amp; Alerts</span>
+            <span class="feed-hint" id="etmQueueCount">0 alerts pending</span>
+          </div>
+          <div class="etm-feed-list" id="etmFeedList"></div>
+        </div>
+      </section>
+
+      <!-- PANEL 3: DIGITAL PASS WALLET & ENROLLMENT (Shown in 'wallet') -->
+      <section class="panel wallet-panel hidden" id="panelWallet" data-views="wallet">
+        <div class="panel-header">
+          <div>
+            <h2>Passenger Digital Bus Pass Wallet</h2>
+            <p class="panel-subtitle">View live scannable QR / NFC passes or enroll a new passenger with face photo capture</p>
+          </div>
+        </div>
+
+        <div class="wallet-grid">
+          <!-- Left: Pass Selector + Holographic Pass Card -->
+          <div class="wallet-card-column">
+            <div class="wallet-selector-bar">
+              <label for="selectWalletPass">Select Digital Pass:</label>
+              <select id="selectWalletPass"></select>
+            </div>
+
+            <div class="digital-pass-card" id="digitalPassCard">
+              <div class="pass-holo-sheen"></div>
+              <div class="pass-card-top">
+                <div>
+                  <div class="pass-agency">METRO TRANSIT AUTHORITY</div>
+                  <div class="pass-tier" id="cardPassTier">Monthly Unlimited Pass</div>
+                </div>
+                <span class="pass-status-pill" id="cardPassStatus">ACTIVE</span>
+              </div>
+
+              <div class="pass-holder-row">
+                <div class="pass-photo-frame" id="cardPhotoFrame"></div>
+                <div class="pass-holder-meta">
+                  <div class="pass-holder-name" id="cardHolderName">—</div>
+                  <div class="pass-id-code" id="cardPassId">BP-2026-0000</div>
+                  <div class="pass-zones" id="cardZones">Zone 1–3</div>
+                </div>
+              </div>
+
+              <div class="pass-card-bottom">
+                <div class="pass-dates">
+                  <div><span>VALID FROM</span><strong id="cardValidFrom">—</strong></div>
+                  <div><span>EXPIRES</span><strong id="cardValidUntil">—</strong></div>
+                </div>
+                <div class="pass-qr-wrap">
+                  <canvas id="passQrCanvas" width="112" height="112"></canvas>
+                </div>
+              </div>
+            </div>
+
+            <div class="wallet-sim-actions">
+              <button class="btn-primary" id="btnSimulateTapBoard">📲 Tap / Walk Onto Bus With This Pass</button>
+              <button class="btn-secondary" id="btnSimulateNfc">📡 Simulate NFC Machine Tap</button>
+            </div>
+          </div>
+
+          <!-- Right: Issue / Enroll New Digital Bus Pass -->
+          <div class="enroll-card">
+            <h3>Issue New Digital Bus Pass (With Face / Photo ID)</h3>
+            <p class="enroll-sub">Enroll a passenger so the bus entrance camera automatically recognizes them on boarding.</p>
+            <form id="formEnrollPass" class="enroll-form">
+              <div class="form-row">
+                <label>
+                  Passenger Full Name *
+                  <input type="text" id="enrollName" required placeholder="e.g. Jordan Rivera" />
+                </label>
+                <label>
+                  Phone Number
+                  <input type="text" id="enrollPhone" placeholder="+1 (555) 390-1122" />
+                </label>
+              </div>
+              <div class="form-row">
+                <label>
+                  Pass Tier
+                  <select id="enrollTier">
+                    <option value="daily">24-Hour Day Pass ($5.00)</option>
+                    <option value="weekly">7-Day Commuter Pass ($18.00)</option>
+                    <option value="monthly" selected>Monthly Unlimited Pass ($55.00)</option>
+                    <option value="student">Student Semester Pass ($30.00)</option>
+                    <option value="senior">Senior Citizen Pass ($20.00)</option>
+                  </select>
+                </label>
+                <label>
+                  Allowed Zones
+                  <input type="text" id="enrollZones" value="Zone 1–3 • All City &amp; Metro" />
+                </label>
+              </div>
+
+              <div class="photo-capture-box">
+                <div class="photo-preview" id="enrollPhotoPreview">
+                  <span>No photo selected (avatar will be used)</span>
+                </div>
+                <div class="photo-capture-btns">
+                  <label class="btn-secondary btn-sm file-btn">
+                    Upload Face Photo
+                    <input type="file" id="enrollPhotoFile" accept="image/*" hidden />
+                  </label>
+                  <button type="button" class="btn-secondary btn-sm" id="btnEnrollWebcamCapture">Capture From Webcam</button>
+                  <button type="button" class="btn-ghost btn-sm" id="btnEnrollClearPhoto">Clear</button>
+                </div>
+              </div>
+
+              <button type="submit" class="btn-primary btn-full">Generate Digital Pass &amp; Sync to Bus Scanners</button>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <!-- PANEL 4: PASS REGISTRY & AUDIT LOG (Shown in 'registry') -->
+      <section class="panel registry-panel hidden" id="panelRegistry" data-views="registry">
+        <div class="panel-header">
+          <div>
+            <h2>Pass Registry &amp; Boarding Audit Log</h2>
+            <p class="panel-subtitle">Toggle pass status (Active / Expired / Suspended) to test live camera detection responses</p>
+          </div>
+          <div class="registry-filter">
+            <input type="search" id="inputSearchRegistry" placeholder="Filter by passenger name or Pass ID..." />
+          </div>
+        </div>
+
+        <div class="registry-split">
+          <div class="table-card">
+            <h3>Registered Digital Bus Passes</h3>
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Pass ID</th>
+                    <th>Passenger</th>
+                    <th>Tier</th>
+                    <th>Valid Until</th>
+                    <th>Status</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="registryPassesBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="table-card">
+            <h3>Boarding Camera &amp; Conductor Audit Log</h3>
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Source</th>
+                    <th>Passenger / ID</th>
+                    <th>Result</th>
+                    <th>Resolution</th>
+                  </tr>
+                </thead>
+                <tbody id="registryLogsBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Webcam Enrollment Modal -->
+  <div class="modal-backdrop hidden" id="enrollWebcamModal" role="dialog" aria-modal="true" aria-labelledby="enrollModalTitle">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3 id="enrollModalTitle">Capture Passenger Photo</h3>
+        <button type="button" class="btn-close-xs" id="btnCloseEnrollModal">×</button>
+      </div>
+      <video id="enrollVideo" autoplay playsinline muted class="modal-video"></video>
+      <div class="modal-footer">
+        <button type="button" class="btn-primary" id="btnSnapEnrollPhoto">Capture Snapshot</button>
+        <button type="button" class="btn-ghost" id="btnCancelEnrollModal">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/js/qr.js"></script>
+  <script src="/js/audio.js"></script>
+  <script src="/js/vision.js"></script>
+  <script src="/js/camera-sim.js"></script>
+  <script src="/js/app.js"></script>
+</body>
+</html>
